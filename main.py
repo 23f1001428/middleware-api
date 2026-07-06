@@ -8,19 +8,24 @@ app = FastAPI()
 
 EMAIL = "23f1001428@ds.study.iitm.ac.in"
 
+# Allowed CORS origins
 ALLOWED_ORIGINS = [
     "https://app-pyfh3d.example.com",
+    "https://exam.sanand.workers.dev",
 ]
 
-# CORS
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Request-ID"],
 )
 
-# Rate limit configuration
+# -----------------------------
+# Rate Limiting Configuration
+# -----------------------------
 LIMIT = 12
 WINDOW = 10  # seconds
 
@@ -29,26 +34,28 @@ clients = {}
 
 @app.middleware("http")
 async def request_context_and_rate_limit(request: Request, call_next):
+    # Skip rate limiting for CORS preflight requests
+    if request.method == "OPTIONS":
+        return await call_next(request)
 
-    # --------------------
-    # Request Context
-    # --------------------
+    # -----------------------------
+    # Request Context Middleware
+    # -----------------------------
     request_id = request.headers.get("X-Request-ID")
-
     if not request_id:
         request_id = str(uuid.uuid4())
 
     request.state.request_id = request_id
 
-    # --------------------
-    # Rate Limiting
-    # --------------------
-    client = request.headers.get("X-Client-Id", "anonymous")
-
+    # -----------------------------
+    # Per-client Rate Limiting
+    # -----------------------------
+    client_id = request.headers.get("X-Client-Id", "anonymous")
     now = time.time()
 
-    timestamps = clients.get(client, [])
+    timestamps = clients.get(client_id, [])
 
+    # Keep only timestamps within the last WINDOW seconds
     timestamps = [t for t in timestamps if now - t < WINDOW]
 
     if len(timestamps) >= LIMIT:
@@ -59,18 +66,18 @@ async def request_context_and_rate_limit(request: Request, call_next):
         )
 
     timestamps.append(now)
-
-    clients[client] = timestamps
+    clients[client_id] = timestamps
 
     response = await call_next(request)
 
+    # Return request ID in response header
     response.headers["X-Request-ID"] = request_id
 
     return response
 
 
 @app.get("/ping")
-def ping(request: Request):
+async def ping(request: Request):
     return {
         "email": EMAIL,
         "request_id": request.state.request_id,
